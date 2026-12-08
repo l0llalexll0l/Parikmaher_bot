@@ -1,0 +1,33 @@
+# Секреты и локальные данные — никогда в репозиторий
+.env
+business.txt
+master.txt
+*.db
+*.db-wal
+*.db-shm
+
+# Логи и временное
+*.log
+watchdog.log
+_probe.*
+_raw.*
+_all.py
+_check.py
+_conn*.py
+_diag.py
+_hook.py
+_price.py
+_t.py
+_whois.py
+tools/
+__pycache__/
+*.pyc
+
+# Окружение
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+_raw2.py
