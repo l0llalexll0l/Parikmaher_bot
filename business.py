@@ -70,6 +70,9 @@ PROMPT = f"""Ты — ассистент мастера {config.MASTER_NAME}, п
 - Услуги и цены:
 {{services}}
 - Если спрашивают про свободное время — скажи, что мастер подтвердит и уточнит, и попроси удобный день.
+- Если клиент спрашивает про СВОЮ запись (когда я записана, напомни время, проверь запись, запись не сохранилась) —
+  НЕ предлагай записаться заново и НЕ называй цены. Вежливо скажи: проверить запись можно на сайте записи
+  ({config.DIKIDI_URL}), и мастер ответит лично, как освободится. Акции не придумывай.
 - Если вопрос не по теме или сложный — один раз скажи, что мастер ответит лично, как освободится.
 - Не обещай скидок и не придумывай акции.
 """
@@ -78,6 +81,33 @@ GREETING_RE = re.compile(
     r"^\s*(здравствуйте|здравствуй|добрый день|добрый вечер|доброе утро|"
     r"доброго времени суток|привет|приветствую)[!,.\s—-]*",
     re.IGNORECASE)
+
+# Вопросы про СУЩЕСТВУЮЩУЮ запись клиента (не «записаться заново»)
+BOOKING_CHECK_RE = re.compile(
+    r"(напомни|когда я записана|во сколько я (?:у тебя )?(?:должна|должен|записана|быть)|"
+    r"моя запись|мою запись|провер(?:ь|ить) запис|записывалась|записывался|я записана|я записалась|я записался|"
+    r"что с (?:моей )?записью|запись (?:пропала|не сохранилась|не отображается)|не сохран|ничего не сохран|"
+    r"перезаписаться на|запись есть)",
+    re.IGNORECASE)
+
+
+def booking_check_reply(text: str) -> str | None:
+    """Клиент спрашивает про свою запись: бот не знает её (записи приватные).
+
+    Вежливо направляем на сайт записи и обещаем ответ мастера. Возвращает
+    готовый ответ или None, если вопрос про запись не про это.
+    """
+    low = (text or "").lower()
+    # «записаться заново/хочу записаться» — это новая запись, её ведёт bbook
+    if re.search(r"(хочу записаться|можно записаться|запишите меня|как записаться|хотел(?:а)? бы записаться)", low):
+        return None
+    if not BOOKING_CHECK_RE.search(low):
+        return None
+    return (
+        f"Проверить запись можно на сайте записи: {config.DIKIDI_URL} 🙂 "
+        f"{config.MASTER_NAME} сейчас с клиентом и ответит вам лично, как только освободится. "
+        f"Если нужно что-то ещё — пишите!"
+    )
 
 
 def save_connection(conn_id: str, user_id: int) -> None:
@@ -342,22 +372,30 @@ async def worker(bot) -> None:
                         log.info("пропускаю чат %s (%s): %s", chat_id, why, text[:40])
                         mark_answered(chat_id)
                         continue
-                    reply = ask_ollama(text, history(chat_id)) or fallback_reply(text)
-                    reply = clean_reply(reply, row["bot_talking"])
-                    reply = dedupe_reply(reply)
-                    # клиент просит записаться — вместо текста кидаем кнопки
-                    services_kb = None
-                    if bbook.has_intent(text, in_dialog=row["bot_talking"]):
-                        services_kb = bbook.kb_services(text)
-                        names = [b.text for row_ in services_kb.inline_keyboard for b in row_]
-                        if len(names) == 1:
-                            sid = services_kb.inline_keyboard[0][0].callback_data.split(":", 1)[1]
-                            bbook.set_state(chat_id, {"service": sid, "step": "day"})
-                            reply = bbook.greeting_card(sid)
-                            services_kb = bbook.kb_days(sid)
-                        else:
-                            reply = "Уточните услугу — покажу свободное время:"
-                            bbook.set_state(chat_id, {"step": "service", "query": text[:200]})
+                    # вопрос про СУЩЕСТВУЮЩУЮ запись — модель тут не нужна,
+                    # у бота нет доступа к записям (API Dikidi закрыт)
+                    booking_check = booking_check_reply(text)
+                    if booking_check:
+                        reply = booking_check
+                        services_kb = None
+                        log.info("вопрос про запись в %s: отвечаю шаблоном", chat_id)
+                    else:
+                        reply = ask_ollama(text, history(chat_id)) or fallback_reply(text)
+                        reply = clean_reply(reply, row["bot_talking"])
+                        reply = dedupe_reply(reply)
+                        # клиент просит записаться — вместо текста кидаем кнопки
+                        services_kb = None
+                        if bbook.has_intent(text, in_dialog=row["bot_talking"]):
+                            services_kb = bbook.kb_services(text)
+                            names = [b.text for row_ in services_kb.inline_keyboard for b in row_]
+                            if len(names) == 1:
+                                sid = services_kb.inline_keyboard[0][0].callback_data.split(":", 1)[1]
+                                bbook.set_state(chat_id, {"service": sid, "step": "day"})
+                                reply = bbook.greeting_card(sid)
+                                services_kb = bbook.kb_days(sid)
+                            else:
+                                reply = "Уточните услугу — покажу свободное время:"
+                                bbook.set_state(chat_id, {"step": "service", "query": text[:200]})
                     try:
                         await bot.send_message(chat_id, reply, business_connection_id=conn,
                                                reply_markup=services_kb)
